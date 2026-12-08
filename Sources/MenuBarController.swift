@@ -10,6 +10,8 @@ final class MenuBarController: NSObject {
     private let updateWindowController:   UpdateWindowController
     private let updateChecker:            UpdateChecker
     private let menu = NSMenu()
+    private var appearanceObservation: NSKeyValueObservation?
+    private var lastIcon: (state: IconState, dark: Bool)?
 
     init(
         configManager:            ConfigManager,
@@ -35,6 +37,10 @@ final class MenuBarController: NSObject {
         menu.delegate   = self
         statusItem.menu = menu
         updateIcon()
+        // Badge states are pre-rendered per appearance — re-render when light/dark flips.
+        appearanceObservation = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.updateIcon() }
+        }
 
         // Registry status changes (automation status update or module list change)
         moduleRegistry.onChanged = { [weak self] in
@@ -57,22 +63,24 @@ final class MenuBarController: NSObject {
 
     // MARK: - Icon
 
-    private func aggregateColor() -> NSColor {
+    private func aggregateState() -> IconState {
         let statuses = moduleRegistry.active.map { $0.status }
-        if statuses.isEmpty { return .systemGreen }
-        if statuses.contains(where: { if case .error    = $0 { return true }; return false }) { return .systemRed    }
-        if statuses.contains(where: { if case .degraded = $0 { return true }; return false }) { return .systemOrange }
-        if statuses.contains(where: { if case .disabled = $0 { return true }; return false }) { return .systemYellow }
-        return .systemGreen
+        func any(_ match: (AutomationStatus) -> Bool) -> Bool { statuses.contains(where: match) }
+        if any({ if case .error    = $0 { return true }; return false }) { return .error    }
+        if any({ if case .degraded = $0 { return true }; return false }) { return .degraded }
+        if any({ if case .disabled = $0 { return true }; return false }) { return .disabled }
+        return .ok
     }
 
     func updateIcon() {
-        let color  = aggregateColor()
-        let config = NSImage.SymbolConfiguration(paletteColors: [.white, color])
-        let image  = NSImage(systemSymbolName: "bolt.circle.fill", accessibilityDescription: "latch")?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = false
-        statusItem.button?.image = image
+        guard let button = statusItem.button else { return }
+        let state = aggregateState()
+        let dark  = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        // Only touch the button when something changed — avoids a redraw feedback loop with the observer.
+        if lastIcon?.state == state && lastIcon?.dark == dark { return }
+        lastIcon = (state, dark)
+        button.image   = MenuBarIcon.image(state: state, dark: dark)
+        button.toolTip = "latch — \(state.summary)"
     }
 }
 
@@ -123,26 +131,7 @@ extension MenuBarController: NSMenuDelegate {
         let checkUpdatesItem = ClosureMenuItem(title: "Check for Updates...") { [weak self] in
             guard let self else { return }
             self.updateChecker.checkManual(skippedVersions: self.configManager.config.skippedVersions) { [weak self] result in
-                switch result {
-                case .available(let info):
-                    self?.updateWindowController.showUpdate(info)
-                case .upToDate:
-                    let alert = NSAlert()
-                    alert.messageText     = "You're up to date"
-                    alert.informativeText = "latch is already running the latest version."
-                    alert.alertStyle      = .informational
-                    alert.addButton(withTitle: "OK")
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                case .failed:
-                    let alert = NSAlert()
-                    alert.messageText     = "Update check failed"
-                    alert.informativeText = "Could not reach GitHub. Check your internet connection and try again."
-                    alert.alertStyle      = .warning
-                    alert.addButton(withTitle: "OK")
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                }
+                UpdateUI.present(result, updateWindow: self?.updateWindowController)
             }
         }
         menu.addItem(checkUpdatesItem)
