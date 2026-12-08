@@ -31,16 +31,24 @@ sed \
 chown "$CONSOLE_USER" "$PLIST_DST"
 chmod 644 "$PLIST_DST"
 
-# Ad-hoc sign the bundle — required for UNUserNotificationCenter on macOS 13+.
-# Without at least an ad-hoc signature, requestAuthorization returns UNError Code=1.
-codesign --sign - --force --deep "$APP_DST"
+source "$(dirname "$0")/signing-lib.sh"
 
-# Reset Input Monitoring (ListenEvent) TCC permission for this bundle ID.
-# Ad-hoc signing produces a new hash on every build, so macOS silently revokes
-# the permission after an upgrade — leaving a stale entry with no re-prompt.
-# Resetting here forces macOS to prompt again on next launch, giving the user
-# a clean Allow dialog instead of a broken/silent failure.
-tccutil reset ListenEvent "com.local.$APP_NAME" 2>/dev/null || true
+# package.sh ships the bundle already signed (stable identity, or ad-hoc fallback).
+# Only sign here if the signature is missing or broken — never replace a good stable identity.
+# Some signature is required for UNUserNotificationCenter on macOS 13+ (UNError Code=1 otherwise).
+if ! codesign --verify --strict "$APP_DST" 2>/dev/null; then
+    codesign --sign - --force "$APP_DST"
+fi
+
+# Reset Input Monitoring (ListenEvent) only when the grant can no longer match:
+# ad-hoc signing (new hash every build), or the signing identity changed since the last install.
+# A stale entry fails silently with no re-prompt, so resetting forces a clean Allow dialog.
+# With an unchanged stable identity the existing grant keeps working — do not reset.
+TCC_MARKER="/Library/Application Support/$APP_NAME/signing-requirement"
+if tcc_reset_needed "$APP_DST" "$TCC_MARKER"; then
+    tccutil reset ListenEvent "com.local.$APP_NAME" 2>/dev/null || true
+fi
+record_signing "$APP_DST" "$TCC_MARKER"
 
 # Register the app bundle with LaunchServices so macOS recognises it as
 # notification-capable (required for UNUserNotificationCenter to grant permission

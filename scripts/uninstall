@@ -17,6 +17,7 @@ sudo -u "$CONSOLE_USER" launchctl bootout "gui/$USER_UID/$PLIST_LABEL" 2>/dev/nu
 echo "==> Removing files..."
 rm -f  "$PLIST_DST"
 rm -rf "$APP_DST"
+rm -rf "/Library/Application Support/$APP_NAME"
 
 echo ""
 echo "latch uninstalled."

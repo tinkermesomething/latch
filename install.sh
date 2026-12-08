@@ -13,30 +13,39 @@ LOG_FILE="$HOME/Library/Logs/$APP_NAME.log"
 
 echo "==> Compiling $APP_NAME..."
 cd "$SCRIPT_DIR"
-swift build -c release 2>&1
+swift build -c release --arch arm64 --arch x86_64 2>&1
 cd - > /dev/null
 
 echo "==> Building app bundle at $APP_DST"
 VERSION="$(cat "$SCRIPT_DIR/VERSION" | tr -d '[:space:]')"
 mkdir -p "$APP_DST/Contents/MacOS"
 mkdir -p "$APP_DST/Contents/Resources"
-cp "$SCRIPT_DIR/.build/release/$APP_NAME" "$BINARY_DST"
+BIN_SRC="$(cd "$SCRIPT_DIR" && swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$APP_NAME"
+cp "$BIN_SRC" "$BINARY_DST"
 sed "s|VERSION_PLACEHOLDER|$VERSION|g" "$SCRIPT_DIR/Resources/Info.plist" > "$APP_DST/Contents/Info.plist"
 cp "$SCRIPT_DIR/Resources/AppIcon.icns" "$APP_DST/Contents/Resources/AppIcon.icns"
 chmod +x "$BINARY_DST"
 
-echo "==> Ad-hoc signing app bundle..."
+echo "==> Signing app bundle..."
+source "$SCRIPT_DIR/scripts/signing-lib.sh"
 # macOS 13+ requires at least an ad-hoc signature for UNUserNotificationCenter
 # to grant notification permissions. No certificate required — '-' identity signs
 # the binary in-place. Without this, requestAuthorization returns UNError Code=1
 # ("Notifications are not allowed for this application").
-codesign --sign - --force --deep "$APP_DST"
+sign_app "$APP_DST"
 
 echo "==> Resetting Input Monitoring permission..."
 # Ad-hoc signing produces a new hash on every build — macOS silently revokes the
 # TCC permission after reinstall, leaving a stale entry with no re-prompt.
 # Resetting forces a clean Allow dialog on next launch.
-tccutil reset ListenEvent "com.local.$APP_NAME" 2>/dev/null || true
+# Only when needed: a stable signing identity keeps the grant across upgrades.
+TCC_MARKER="$HOME/.config/$APP_NAME/signing-requirement"
+if tcc_reset_needed "$APP_DST" "$TCC_MARKER"; then
+    tccutil reset ListenEvent "com.local.$APP_NAME" 2>/dev/null || true
+else
+    echo "    signing identity unchanged — keeping existing permission."
+fi
+record_signing "$APP_DST" "$TCC_MARKER"
 
 echo "==> Installing LaunchAgent plist to $PLIST_DST"
 sed \

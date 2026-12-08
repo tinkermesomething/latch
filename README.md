@@ -25,6 +25,7 @@ A welcome wizard walks you through setup on first launch — module selection, k
 ## Requirements
 
 - macOS 13 or later
+- Apple Silicon or Intel (universal binary)
 
 ## Installation
 
@@ -41,14 +42,18 @@ Download and run `latch-uninstaller-{version}.pkg` from the same release.
 Then remove the Input Monitoring entry manually:
 `System Settings → Privacy & Security → Input Monitoring`
 
-## Menu bar icon colours
+## Menu bar icon
 
-| Colour | Meaning |
-|--------|---------|
-| Green  | All automations running normally |
-| Yellow | One or more automations disabled by user |
-| Orange | One or more automations running with an issue (e.g. dock not configured) |
-| Red    | One or more automations in error (e.g. missing permission) |
+The icon is three sliders. A small badge appears only when something needs attention. Badge shapes differ, so status never depends on colour alone.
+
+| Icon | Meaning |
+|------|---------|
+| Plain sliders | All automations running normally |
+| Hollow yellow ring | One or more automations disabled by user |
+| Orange dot | One or more automations running with an issue (e.g. dock not configured) |
+| Red dot with `!` | One or more automations in error (e.g. missing permission) |
+
+Hover the icon for a text summary.
 
 ## Settings
 

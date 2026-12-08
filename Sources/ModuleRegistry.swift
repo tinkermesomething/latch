@@ -121,7 +121,7 @@ final class ModuleRegistry {
     }
 
     private func wired(_ automation: any Automation) -> any Automation {
-        var a = automation
+        let a = automation
         a.onStatusChanged = { [weak self] in
             DispatchQueue.main.async { self?.onChanged?() }
         }

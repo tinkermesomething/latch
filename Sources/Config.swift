@@ -2,8 +2,13 @@ import AppKit
 
 // MARK: - Paths
 
-let CONFIG_DIR = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent(".config/latch")
+// LATCH_CONFIG_DIR exists so tests can run against a throwaway directory.
+let CONFIG_DIR: URL = {
+    if let override = ProcessInfo.processInfo.environment["LATCH_CONFIG_DIR"], !override.isEmpty {
+        return URL(fileURLWithPath: override, isDirectory: true)
+    }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/latch")
+}()
 
 let CONFIG_URL = CONFIG_DIR.appendingPathComponent("config.json")
 
@@ -113,6 +118,7 @@ final class ConfigManager {
 
     init() {
         createDirIfNeeded()
+        tightenPermissions()
         load()
         watchForChanges()
     }
@@ -147,6 +153,9 @@ final class ConfigManager {
             let tmp = CONFIG_URL.deletingLastPathComponent()
                 .appendingPathComponent("config.json.tmp")
             try data.write(to: tmp, options: .atomic)
+            // Owner-only: config can hold runCommand/runScript actions that the app executes,
+            // so other local processes must not be able to read or edit it.
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
             _ = try FileManager.default.replaceItemAt(CONFIG_URL, withItemAt: tmp)
         } catch {
             log("ConfigManager: Failed to save config — \(error)")
@@ -267,7 +276,24 @@ final class ConfigManager {
     // MARK: - FSEvents watcher
 
     private func createDirIfNeeded() {
-        try? FileManager.default.createDirectory(at: CONFIG_DIR, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: CONFIG_DIR, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+    }
+
+    /// Fixes permissions on config dir/file created by older versions (0755 / 0644).
+    private func tightenPermissions() {
+        let fm = FileManager.default
+        for (url, mode) in [(CONFIG_DIR, 0o700), (CONFIG_URL, 0o600)] where fm.fileExists(atPath: url.path) {
+            let current = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? nil
+            guard current != mode else { continue }
+            do {
+                try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+                log("ConfigManager: set \(String(mode, radix: 8)) on \(url.lastPathComponent)")
+            } catch {
+                log("ConfigManager: chmod failed for \(url.path) — \(error.localizedDescription)")
+            }
+        }
     }
 
     private func watchForChanges() {

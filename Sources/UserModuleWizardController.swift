@@ -824,6 +824,10 @@ final class UserModuleWizardController: NSWindowController {
             notifyOnDisconnect: notifyDisconnectCheck.state == .on
         )
 
+        // New or edited script/command → explicit approval. Cancel keeps the wizard open.
+        let pending = ActionApproval.changes(from: editing.map { [$0] } ?? [], to: [module])
+        guard ActionApproval.confirm(pending, context: "You are saving the automation “\(module.name)”.") else { return }
+
         window?.close()
         onSave?(module)
     }
