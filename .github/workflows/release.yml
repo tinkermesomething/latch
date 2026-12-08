@@ -16,17 +16,58 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read version
         id: version
         run: echo "VERSION=$(cat VERSION | tr -d '[:space:]')" >> $GITHUB_OUTPUT
 
+      - name: Test
+        run: |
+          LATCH_CONFIG_DIR="$RUNNER_TEMP/latch-test-config" swift test
+          bash tools/test-signing-lib.sh
+
+      # Optional: a stable code-signing identity keeps macOS's Input Monitoring grant across upgrades.
+      # Create one with tools/create-signing-cert.sh, export the .p12, base64 it into the secrets below.
+      - name: Import code-signing identity
+        env:
+          P12: ${{ secrets.LATCH_CODESIGN_P12 }}
+          P12_PASSWORD: ${{ secrets.LATCH_CODESIGN_P12_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then
+            echo "::warning::LATCH_CODESIGN_P12 not set — release is ad-hoc signed; Input Monitoring resets on every upgrade."
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/latch-sign.keychain-db"; KCPW="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/id.p12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$RUNNER_TEMP/id.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" -t private "$KC" >/dev/null
+          rm -f "$RUNNER_TEMP/id.p12"
+          ID="$(security find-identity -p codesigning "$KC" | awk '/^ +[0-9]+\)/ {print $2; exit}')"
+          [ -n "$ID" ] || { echo "::error::no signing identity found in the imported p12"; exit 1; }
+          echo "LATCH_CODESIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
+          echo "LATCH_CODESIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+
       - name: Build packages
         run: bash package.sh
 
+      # The app refuses to install an update without a valid signature (see UpdateVerifier.swift).
+      - name: Sign installer
+        env:
+          LATCH_SIGNING_KEY: ${{ secrets.LATCH_SIGNING_KEY }}
+        run: |
+          [ -n "$LATCH_SIGNING_KEY" ] || { echo "::error::secret LATCH_SIGNING_KEY is not set"; exit 1; }
+          PKG="dist/latch-${{ steps.version.outputs.VERSION }}.pkg"
+          swift tools/sign-update.swift sign "$PKG"
+          # Prove the signature verifies with the public key embedded in the app before publishing.
+          LATCH_E2E_PKG="$PKG" LATCH_CONFIG_DIR="$RUNNER_TEMP/latch-test-config" \
+            swift test --filter testScriptSignedPkgVerifiesWithEmbeddedKey
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: "v${{ steps.version.outputs.VERSION }}"
           body: |
@@ -41,11 +82,14 @@ jobs:
             Double-click `latch-uninstaller-${{ steps.version.outputs.VERSION }}.pkg`.
             Then remove the Input Monitoring entry manually in System Settings.
 
+            Updates are signed. The in-app updater only installs a pkg whose `.pkg.sig` verifies against the key built into the app.
+
             ## Requirements
 
-            - macOS 13 or later
+            - macOS 13 or later (universal: Apple Silicon and Intel)
           files: |
             dist/latch-${{ steps.version.outputs.VERSION }}.pkg
+            dist/latch-${{ steps.version.outputs.VERSION }}.pkg.sig
             dist/latch-uninstaller-${{ steps.version.outputs.VERSION }}.pkg
           draft: false
           prerelease: false

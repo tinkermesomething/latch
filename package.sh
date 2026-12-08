@@ -9,7 +9,6 @@ APP_NAME="latch"
 PLIST_LABEL="com.local.$APP_NAME"
 VERSION="$(cat "$SCRIPT_DIR/VERSION" | tr -d '[:space:]')"
 
-BINARY="$SCRIPT_DIR/.build/release/$APP_NAME"
 APP_BUNDLE="$SCRIPT_DIR/$APP_NAME.app"
 DIST_DIR="$SCRIPT_DIR/dist"
 PKG_ROOT="$SCRIPT_DIR/pkg-root"
@@ -18,7 +17,13 @@ echo "==> Building $APP_NAME v$VERSION"
 
 # ── 1. Compile ────────────────────────────────────────────────────────────────
 echo "==> Compiling..."
-swift build -c release 2>&1
+swift build -c release --arch arm64 --arch x86_64 2>&1
+
+# Universal build output lives outside .build/release — ask SwiftPM for the real path.
+BINARY="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$APP_NAME"
+ARCHS="$(lipo -archs "$BINARY")"
+[[ "$ARCHS" == *arm64* && "$ARCHS" == *x86_64* ]] || { echo "ERROR: binary is not universal ($ARCHS)"; exit 1; }
+echo "    archs: $ARCHS"
 
 # ── 2. Build app bundle ───────────────────────────────────────────────────────
 echo "==> Building app bundle..."
@@ -33,6 +38,13 @@ sed "s|VERSION_PLACEHOLDER|$VERSION|g" "$SCRIPT_DIR/Resources/Info.plist" > "$AP
 cp "$SCRIPT_DIR/com.local.$APP_NAME.plist"            "$APP_BUNDLE/Contents/Resources/$PLIST_LABEL.plist"
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+
+# Sign here (not only in postinstall) so the identity travels inside the pkg.
+# LATCH_CODESIGN_IDENTITY unset -> ad-hoc. See tools/create-signing-cert.sh.
+echo "==> Signing app bundle..."
+source "$SCRIPT_DIR/scripts/signing-lib.sh"
+sign_app "$APP_BUNDLE"
+codesign --verify --strict "$APP_BUNDLE"
 
 # ── 3. Stage pkg root ─────────────────────────────────────────────────────────
 echo "==> Staging package root..."
