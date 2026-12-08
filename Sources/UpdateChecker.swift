@@ -7,12 +7,27 @@ struct ReleaseInfo {
     let releaseNotes: String
     let htmlURL:      URL
     let pkgURL:       URL?     // direct download URL for the installer .pkg, nil if not in release assets
+    let sigURL:       URL?     // detached ed25519 signature (<pkg>.sig); without it the app will not auto-install
+}
+
+enum UpdateFailure: Equatable {
+    case network                // no response at all
+    case rateLimited            // GitHub 403/429
+    case badResponse(Int?)      // non-200, or JSON we can't read
+
+    var message: String {
+        switch self {
+        case .network:            return "Could not reach GitHub. Check your internet connection and try again."
+        case .rateLimited:        return "GitHub is rate-limiting update checks. Try again in a few minutes."
+        case .badResponse(let c): return "GitHub sent an unexpected response\(c.map { " (HTTP \($0))" } ?? ""). Try again later."
+        }
+    }
 }
 
 enum UpdateResult {
     case available(ReleaseInfo)
     case upToDate
-    case failed
+    case failed(UpdateFailure)
 }
 
 // MARK: - UpdateChecker
@@ -45,7 +60,9 @@ final class UpdateChecker {
             case .available(let info):
                 guard !skippedVersions.contains(info.version) else { return }
                 self.onUpdateAvailable?(info)
-            case .upToDate, .failed:
+            case .failed(let why):
+                log("UpdateChecker: background check failed — \(why)")
+            case .upToDate:
                 break
             }
         }
@@ -57,6 +74,7 @@ final class UpdateChecker {
             if case .available(let info) = result, skippedVersions.contains(info.version) {
                 completion(.upToDate)
             } else {
+                if case .failed(let why) = result { log("UpdateChecker: manual check failed — \(why)") }
                 completion(result)
             }
         }
@@ -67,46 +85,54 @@ final class UpdateChecker {
     private func fetch(completion: @escaping (UpdateResult) -> Void) {
         var request = URLRequest(url: releasesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let current = currentVersion
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
-            guard let self else { return }
-            guard error == nil, let data else {
-                DispatchQueue.main.async { completion(.failed) }
-                return
-            }
-
-            guard
-                let json    = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let tagName = json["tag_name"] as? String,
-                let htmlStr = json["html_url"] as? String,
-                let htmlURL = URL(string: htmlStr)
-            else {
-                DispatchQueue.main.async { completion(.failed) }
-                return
-            }
-
-            let remote = tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName
-            let notes  = json["body"] as? String ?? ""
-
-            // Find the installer .pkg asset (exclude the uninstaller)
-            let assets = json["assets"] as? [[String: Any]] ?? []
-            let pkgAsset = assets.first {
-                let name = $0["name"] as? String ?? ""
-                return name.hasSuffix(".pkg") && !name.contains("uninstaller")
-            }
-            let pkgURL = (pkgAsset?["browser_download_url"] as? String).flatMap { URL(string: $0) }
-
-            if self.isNewer(remote, than: self.currentVersion) {
-                let info = ReleaseInfo(version: remote, releaseNotes: notes, htmlURL: htmlURL, pkgURL: pkgURL)
-                DispatchQueue.main.async { completion(.available(info)) }
-            } else {
-                DispatchQueue.main.async { completion(.upToDate) }
-            }
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode
+            let result = UpdateChecker.interpret(data: data, status: status, transportError: error != nil,
+                                                 currentVersion: current)
+            DispatchQueue.main.async { completion(result) }
         }.resume()
     }
 
+    /// Pure function (no I/O) so the whole decision path is unit-testable.
+    static func interpret(data: Data?, status: Int?, transportError: Bool, currentVersion: String) -> UpdateResult {
+        if transportError || (data == nil && status == nil) { return .failed(.network) }
+        if status == 403 || status == 429 { return .failed(.rateLimited) }
+        guard status == 200, let data else { return .failed(.badResponse(status)) }
+
+        guard
+            let json    = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let tagName = json["tag_name"] as? String,
+            let htmlStr = json["html_url"] as? String,
+            let htmlURL = URL(string: htmlStr)
+        else { return .failed(.badResponse(status)) }
+
+        let remote = tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName
+        let notes  = json["body"] as? String ?? ""
+
+        // Find the installer .pkg asset (exclude the uninstaller)
+        let assets = json["assets"] as? [[String: Any]] ?? []
+        let pkgAsset = assets.first {
+            let name = $0["name"] as? String ?? ""
+            return name.hasSuffix(".pkg") && !name.contains("uninstaller")
+        }
+        let pkgName  = pkgAsset?["name"] as? String
+        let sigAsset = assets.first { ($0["name"] as? String) == pkgName.map { $0 + ".sig" } }
+        // Untrusted hosts/paths are dropped here, so the UI falls back to the release page.
+        func trusted(_ asset: [String: Any]?) -> URL? {
+            (asset?["browser_download_url"] as? String)
+                .flatMap { URL(string: $0) }
+                .flatMap { UpdateVerifier.isTrustedAssetURL($0) ? $0 : nil }
+        }
+
+        guard isNewer(remote, than: currentVersion) else { return .upToDate }
+        return .available(ReleaseInfo(version: remote, releaseNotes: notes, htmlURL: htmlURL,
+                                      pkgURL: trusted(pkgAsset), sigURL: trusted(sigAsset)))
+    }
+
     /// Semantic version compare — returns true if `a` > `b`.
-    private func isNewer(_ a: String, than b: String) -> Bool {
+    static func isNewer(_ a: String, than b: String) -> Bool {
         let av = a.split(separator: ".").compactMap { Int($0) }
         let bv = b.split(separator: ".").compactMap { Int($0) }
         let len = max(av.count, bv.count)

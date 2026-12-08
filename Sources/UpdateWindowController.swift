@@ -151,8 +151,9 @@ final class UpdateWindowController: NSWindowController {
     // MARK: - Actions
 
     @objc private func downloadTapped() {
-        guard let pkgURL = releaseInfo.pkgURL else {
-            // No .pkg asset in release — fall back to opening the release page
+        // No trusted pkg + signature in the release → never auto-install; send the user to the release page.
+        guard let pkgURL = releaseInfo.pkgURL, let sigURL = releaseInfo.sigURL else {
+            log("UpdateChecker: release has no trusted signed pkg — opening release page")
             NSWorkspace.shared.open(releaseInfo.htmlURL)
             window?.close()
             return
@@ -162,36 +163,34 @@ final class UpdateWindowController: NSWindowController {
         downloadButton.title     = "Downloading…"
         spinner.startAnimation(nil)
 
-        URLSession.shared.downloadTask(with: pkgURL) { [weak self] tmpURL, _, error in
+        let version = releaseInfo.version
+        let htmlURL = releaseInfo.htmlURL
+
+        // Fetch both off the main thread; verify before anything touches disk or Installer.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = UpdateInstaller.fetchAndVerify(pkgURL: pkgURL, sigURL: sigURL, version: version)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.spinner.stopAnimation(nil)
-
-                guard let tmpURL, error == nil else {
-                    // Download failed — fall back to browser
-                    log("UpdateChecker: pkg download failed — \(error?.localizedDescription ?? "unknown")")
-                    NSWorkspace.shared.open(self.releaseInfo.htmlURL)
+                switch outcome {
+                case .success(let pkgPath):
+                    // Hand off to macOS installer — user sees the standard install flow
+                    NSWorkspace.shared.open(pkgPath)
                     self.window?.close()
-                    return
+                case .failure(let reason):
+                    log("UpdateChecker: update rejected — \(reason)")
+                    self.downloadButton.isEnabled = true
+                    self.downloadButton.title     = "Download & Install"
+                    let alert = NSAlert()
+                    alert.alertStyle      = .critical
+                    alert.messageText     = "Update not installed"
+                    alert.informativeText = "\(reason)\n\nlatch only installs updates signed by its release key. You can download the release manually from GitHub."
+                    alert.addButton(withTitle: "OK")
+                    alert.addButton(withTitle: "Open Release Page")
+                    if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(htmlURL) }
                 }
-
-                // Move from the UUID temp path to a stable name so the installer title is readable
-                let dest = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("latch-\(self.releaseInfo.version).pkg")
-                try? FileManager.default.removeItem(at: dest)
-                var pkgToOpen = tmpURL
-                do {
-                    try FileManager.default.moveItem(at: tmpURL, to: dest)
-                    pkgToOpen = dest
-                } catch {
-                    log("UpdateChecker: move to stable path failed (\(error.localizedDescription)) — using temp URL")
-                }
-
-                // Hand off to macOS installer — user sees the standard install flow
-                NSWorkspace.shared.open(pkgToOpen)
-                self.window?.close()
             }
-        }.resume()
+        }
     }
 
     @objc private func skipTapped() {

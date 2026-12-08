@@ -37,26 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController.onCheckForUpdates = { [weak self] in
             guard let self else { return }
             self.updateChecker.checkManual(skippedVersions: self.configManager.config.skippedVersions) { [weak self] result in
-                switch result {
-                case .available(let info):
-                    self?.updateWindowController.showUpdate(info)
-                case .upToDate:
-                    let alert = NSAlert()
-                    alert.messageText     = "You're up to date"
-                    alert.informativeText = "latch is already running the latest version."
-                    alert.alertStyle      = .informational
-                    alert.addButton(withTitle: "OK")
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                case .failed:
-                    let alert = NSAlert()
-                    alert.messageText     = "Update check failed"
-                    alert.informativeText = "Could not reach GitHub. Check your internet connection and try again."
-                    alert.alertStyle      = .warning
-                    alert.addButton(withTitle: "OK")
-                    NSApp.activate(ignoringOtherApps: true)
-                    alert.runModal()
-                }
+                UpdateUI.present(result, updateWindow: self?.updateWindowController)
             }
         }
 

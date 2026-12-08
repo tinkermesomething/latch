@@ -454,6 +454,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             guard let w = self.window else { return }
             confirm.beginSheetModal(for: w) { [weak self] resp in
                 guard let self, resp == .alertFirstButtonReturn else { return }
+                // An imported file may come from someone else — every script/command in it needs approval.
+                let pending = ActionApproval.changes(from: self.configManager.config.userModules,
+                                                     to: imported.userModules)
+                guard ActionApproval.confirm(pending, context: "The imported config contains actions that run code.") else { return }
                 self.configManager.applyImportedConfig(imported)
                 // Rebuild sidebar to reflect new module list
                 self.tableView.reloadData()
