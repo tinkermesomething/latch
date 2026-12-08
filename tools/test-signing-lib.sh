@@ -32,7 +32,7 @@ unsigned="$(signing_requirement "$APP")"
 check "unsigned bundle reported as unsigned"            0 test "$unsigned" = unsigned
 
 unset LATCH_CODESIGN_IDENTITY LATCH_CODESIGN_KEYCHAIN
-sign_app "$APP" >/dev/null 2>&1
+sign_app "$APP" >/dev/null
 check "ad-hoc bundle reported as adhoc"                 0 test "$(signing_requirement "$APP")" = adhoc
 check "ad-hoc: reset always needed"                     0 tcc_reset_needed "$APP" "$MARK"
 record_signing "$APP" "$MARK"
@@ -45,7 +45,7 @@ check "cert script returned a 40-hex identity"          0 test "${#idA}" -eq 40
 check "cert script is idempotent"                       0 bash -c "LATCH_KEYCHAIN='$KC' LATCH_CERT_NAME='latch test A' '$ROOT/tools/create-signing-cert.sh' | grep -q 'already exists'"
 
 export LATCH_CODESIGN_IDENTITY="$idA" LATCH_CODESIGN_KEYCHAIN="$KC"
-sign_app "$APP" >/dev/null 2>&1
+sign_app "$APP" >/dev/null
 reqA="$(signing_requirement "$APP")"
 check "cert-signed bundle verifies"                     0 codesign --verify --strict "$APP"
 check "requirement pins the cert, not the binary hash"  0 grep -q 'certificate leaf = H"' <<<"$reqA"
@@ -54,14 +54,14 @@ record_signing "$APP" "$MARK"
 check "same identity again: NO reset"                   1 tcc_reset_needed "$APP" "$MARK"
 
 # rebuild = different binary, same identity -> requirement must not change (this is the whole point)
-cp /bin/ls "$APP/Contents/MacOS/latch"; codesign --remove-signature "$APP/Contents/MacOS/latch" 2>/dev/null; sign_app "$APP" >/dev/null 2>&1
+cp /bin/ls "$APP/Contents/MacOS/latch"; codesign --remove-signature "$APP/Contents/MacOS/latch" 2>/dev/null; sign_app "$APP" >/dev/null
 check "new binary, same identity: requirement unchanged" 0 test "$(signing_requirement "$APP")" = "$reqA"
 check "new binary, same identity: NO reset"             1 tcc_reset_needed "$APP" "$MARK"
 
 # --- different identity B -> grant must be reset
 outB="$(LATCH_KEYCHAIN="$KC" LATCH_KEYCHAIN_PASSWORD="$KCPW" LATCH_CERT_NAME="latch test B" "$ROOT/tools/create-signing-cert.sh")"
 export LATCH_CODESIGN_IDENTITY="$(sed -n 's/^LATCH_CODESIGN_IDENTITY=//p' <<<"$outB")"
-sign_app "$APP" >/dev/null 2>&1
+sign_app "$APP" >/dev/null
 check "different identity: reset needed"                0 tcc_reset_needed "$APP" "$MARK"
 
 # --- p12 export needs a password
